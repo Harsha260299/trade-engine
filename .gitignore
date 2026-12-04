@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+.token.json
+service_account.json
+output/
+__pycache__/
+*.py[cod]
+.venv/
