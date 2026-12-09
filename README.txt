@@ -5,29 +5,167 @@ Use the existing `trading-ml312` Conda environment.
 ONE-TIME SETUP
 1. Install Python 3.10 or newer, then in this folder run:
        pip install -r requirements.txt
-2. Rename env.example to .env and fill in your Groww DATA key
-   (never the trading key) and, for the sheet, the spreadsheet ID.
+2. In this folder's .env, set GROWW_DATA_API_KEY and
+   GROWW_DATA_TOTP_SECRET. A manually refreshed token can be set as
+   GROWW_ACCESS_TOKEN. Set SHEET_ID if you use the trade sheet.
 3. The universe folder contains Nifty 50, Nifty Bank, Nifty Midcap 150,
    and Nifty 100. See universe/README.txt for the index order.
 4. For the Google Sheet: save the service account key here as
    service_account.json and share the spreadsheet with its email.
-5. Test once:  python btst_trade.py check
+5. Test the Groww connection with python run.py check.
 
 DAILY USE
-Click Run on btst_trade.py (or: python btst_trade.py) and leave the
-window open. Morning preparation caches completed daily candles through
-the previous session. At 3:20 PM IST, it ranks stocks using today's last
-completed one-minute close by 3:00 PM IST for 30-day momentum, MACD and
-day change. The screen records the candle used for each stock. If an
-eligible stock has no same-session price by the cutoff, the run skips
-the momentum and MACD selection. Paper entry quotes are collected from
-3:25 PM IST. Exits run
-the next session, and the sheet updates automatically.
+Run python run.py from this folder and leave the window open. The default
+runs the existing momentum, MACD and regime options schedule. You can
+enable other portfolios from the same launcher. When multiple portfolios
+are enabled, they share the Groww connection and live quote budget.
+
+    python run.py strategies
+    python run.py report
+    python run.py run --strategy closing-strength
+    python run.py run --strategy options --strategy closing-strength
+    python run.py run --strategy cash-equity --split-ledger split_factors.json
+
+Repeat --strategy to select any combination. For manual options tasks,
+use python run.py prepare, python run.py select, python run.py entry
+or python run.py exit. The select command accepts --test for test picks.
+Use python run.py sync to update the Local Log trade ledger in Google Sheets.
+
+MINUTE STATUS
+
+The options terminal lists open paper contracts at startup and reports
+exits as they occur. Identical contracts and exit results are grouped across
+strategy variants. After settlement it reports the trade_log.csv update,
+including pending or unavailable exits. Periodic watch diagnostics go to
+output/run.log. Other portfolios display updates when their status changes.
+Use the status command for the detailed per-strategy snapshot. Each variant
+is an independent paper strategy, so the same stock can count in more than
+one variant's capital. Amounts exclude fees.
+
+    python run.py status
+    python run.py status --strategy options --strategy closing-strength
+    python run.py status --sync
+
+With SHEET_ID and service_account.json configured, the engine refreshes
+the latest snapshot each minute in the Minute Status tab. Closing Strength
+and Cash Equity use their own Minute Status tabs. The terminal confirms
+the Local Log sync after the exit and any trailing comparison results are
+saved and uploaded.
+
+Options history collection checkpoints its progress and collected data in
+output/prepared.json. The preparation object reports the status, symbols
+checked, total symbols and last update time. A partial cache is available
+for inspection while the screener waits for a completed preparation.
+
+Momentum and MACD history preparation caches completed daily candles.
+At 3:20 PM IST, selection uses each stock's latest completed one-minute
+close available by the start of the scan for momentum, MACD and day
+change. A manual `select --test` uses the same rule at the time it runs.
+The screen records the start and end times of the candle used for each
+stock. If an eligible stock has no same-session price by the cutoff,
+the momentum and MACD selection is skipped. Paper
+entry quotes are collected from 3:25 PM IST. Exits run the next session
+and the options sheet updates automatically.
+
+ADDING AN OPTIONS STRATEGY
+
+Put one Python file in strategies/options/ and export a tuple called
+STRATEGIES. The runner discovers it on startup. Use a unique, stable ID
+because it becomes part of each paper trade key. Priority Fill, Pooled
+Top 5 and NIFTY 100 priority each have their own file there. Their shared
+momentum code builds the existing fixed-stop, no-fixed-stop and MACD
+variants.
+
+For example, create strategies/options/top_day_change.py:
+
+    from strategies.option_strategy import OptionStrategy
+    from strategies.stop_loss import with_stop_loss
+    from strategies.trailing_stop_loss import with_trailing_stop_loss
+
+    def select(rows):
+        eligible = [row for row in rows if 0 < (row["lot_size"] or 0) <= 10_000]
+        ranked = sorted(eligible, key=lambda row: (-row["day_change"], row["symbol"]))
+        return [{**row, "strategy_details": {"day_change": row["day_change"]}}
+                for row in ranked[:5]]
+
+    strategy = OptionStrategy("DAY_CHANGE_5", "Top 5 Day Change", select)
+    STRATEGIES = (with_trailing_stop_loss(with_stop_loss(strategy)),)
+
+Selectors receive the shared cutoff rows and return selected rows with
+their original fields. Add a JSON-serializable strategy_details mapping
+for any metrics or reasons to preserve with each pick. The default
+source is the completed one-minute screen. Set source="regime" to use
+the shared ranked 15-minute screen used by the regime strategies.
+
+The wrappers can be used independently or together. The fixed wrapper
+enables the existing morning 10% stop. The trailing wrapper enables the
+10–11 AM ATM call comparison for trades held to the normal 10:00 AM
+exit. It records that result in a separate return column.
+
+Run python run.py strategies to confirm discovery and python run.py
+select --test to write test picks. Selections and entries are logged by
+strategy ID in output/run.log. The picks CSV and paper trade log carry
+the wrapper flags and any strategy_details. The status command shows
+the discovered strategies, and report summarizes recorded options
+trades by strategy ID.
+
+CLOSING STRENGTH
+
+On each verified session the engine prepares prior-session cash candles
+from 8:00 AM IST. It starts afternoon setup at 3:05 PM, takes the 3:10 PM
+market and 3:15 PM depth snapshots, and uses eligible 3:25 PM bid/ask
+quotes for paper entry. The next-session stop watch starts at 9:16 AM.
+Time exits start at 10:00 AM with a 10:10 AM deadline. Each paper entry
+creates five independent variants with their own exit tracking.
+
+Put these input files in config/closing_strength:
+
+- calendar.json with start and through dates, a holidays array of ISO
+  dates, and verified set to true after checking the exchange calendar.
+  Ensure coverage includes at least 60 prior sessions and the next session.
+- nifty200.csv with 200 unique NSE symbols in a Symbol column.
+- sectors.csv with Symbol and SectorIndex columns.
+- events.json with checked_on (entry date), target_date (exit date),
+  excluded_symbols (array of NSE symbols), and verified set to true
+  after checking events that require an exclusion.
+
+The local universe/nifty50.csv supplies market breadth unless the Closing
+Strength input folder has its own nifty50.csv. An existing standalone
+data folder next to this project is recognized if config/closing_strength
+is absent. The engine uses its verified calendar and event inputs before
+the corresponding work can run.
+
+Closing Strength saves paper.sqlite and CSV exports for trades, runs
+and audit data under output/closing_strength/. If a standalone
+../state/paper.sqlite exists, it continues to use that database and its
+history cache. Run python run.py closing-strength export to rebuild
+those CSVs from SQLite. The same command accepts prepare, afternoon
+and morning for manual operation within the normal market windows.
+
+EIGHT POOLED TOP 5 STRATEGIES
+
+The default options schedule also runs the eight P5_TREND/P5_LIQUIDITY
+variants. The existing P5 is the 30-day momentum comparison. The new
+portfolios pool Nifty 50, Nifty 100 and Nifty Midcap 150 and share the
+15-minute scan through 15:00 IST. Entry uses Groww market depth for the
+exact ATM call in the 15:25 window. The next-session 10:00 snapshot
+records the bid or an Unfilled at 10:00 result.
+
+The new variants use the verified events.json in the Closing Strength
+input folder described above. Missing or expired event inputs mark the
+session Data unavailable. Set the quote age, spread cap and planned
+lots in config/options.py. The paper default is one lot, with support
+for up to three.
+
+The trade log and Local Log include the signal, rank, depth and actual
+paper quantity. The output/pooled_session_YYYY-MM-DD.json audit includes
+each strategy's candidate and pick counts, data gaps and liquidity
+rejections, including successful No Trade sessions.
 
 FIVE REGIME STRATEGIES
 
-Automatic mode starts gathering the regime data shortly after 3:00 PM
-IST. It uses completed 15-minute candles through the 3:00 PM cutoff and
+Automatic mode starts gathering the regime data shortly after 3:10 PM
+IST. It uses completed 15-minute candles through 3:00 PM and
 ranks each setup at 3:20 PM. Each strategy has its own trade ID and can
 select up to five stocks. It uses the normal paper entry, exit, fees and
 expiry rules, including the 10% option stop-loss.
@@ -74,7 +212,7 @@ Indicator references
 RUNNING AND STOPPING
 
 To stop the script, focus its Windows terminal, type quit, and press
-Enter. Ctrl+C also works. The script prints "Quit successful. Thank you!"
+Enter. Ctrl+C also works. The script prints "Paper engine stopped."
 when it stops at the next safe point after any current API call.
 Saved open paper trades can resume when you run it again.
 
@@ -103,7 +241,7 @@ To resume open paper trades, start the script by 9:05 AM IST on the next
 session. It reads output/trade_log.csv and updates the same rows in the
 Google Sheet by trade key. New entries are appended to the Local Log tab.
 
-Scheduled NSE closures are listed in market_holidays.txt. Add dates from
+Scheduled NSE closures are listed in config/market_holidays.txt. Add dates from
 new exchange circulars there and restart the script. The Groww key does
 not supply the holiday calendar. The script checks for current cash and
 F&O trading before opening or closing paper trades. If the session is
@@ -115,23 +253,20 @@ Keep the laptop on, online and the lid open.
 Results: output/trade_log.csv and the "Local Log" tab of your sheet.
 Log of each day: output/run.log
 
-btst_select.py is a helper used by btst_trade.py. Do not run it yourself.
-
 CASH-EQUITY BTST ENGINE
 
-This is a separate Groww market-data paper runner. Start it in the
-trading-ml312 environment before the 3:15 PM IST candle cutoff and leave
-it running through the next session's 10:00 AM exit. It begins preparing
-history at 8:00 AM IST and supports Ctrl+C to stop.
+Start the cash-equity portfolio before the 3:15 PM IST candle cutoff and
+leave it running through the next session's 10:00 AM exit. It begins
+preparing history at 8:00 AM IST.
 
-    python -m btst_engine.main run --split-ledger split_factors.json
-    python -m btst_engine.main report
+    python run.py run --strategy cash-equity --split-ledger split_factors.json
+    python run.py report
 
 The default universe combines the project's NIFTY 50, NIFTY BANK,
 NIFTY MIDCAP 150 and NIFTY 100 files and deduplicates symbols.
 Add --nifty50-only to restrict the run to the NIFTY 50 file.
 Set thresholds, ranking weights, paper capital and estimated cash
-delivery charges in btst_engine/config.py. The default targets
+delivery charges in config/cash_equity.py. The default targets
 INR 10,000 per selection, rounded down with a minimum of one share.
 
 The 3:20 PM decision uses the previous session's completed daily
@@ -141,7 +276,7 @@ for ranking. Up to five stocks are selected. A fresh exchange trade
 price within the entry window supplies each paper entry. A fresh 10 AM
 trade price supplies the exit when available. The completed 9:45–10:00
 candle close is the fallback, and both sources are labeled in the audit.
-Keep market_holidays.txt current with NSE cash exchange closures.
+Keep config/market_holidays.txt current with NSE cash exchange closures.
 
 For raw Groww candles, supply a split ledger with verified coverage for
 the configured equities. The ledger must span the 100 daily sessions

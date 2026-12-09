@@ -1,4 +1,4 @@
-growwapi
+growwapi~=1.5.0
 pyotp
 python-dotenv
 pandas
